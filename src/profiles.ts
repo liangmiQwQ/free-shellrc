@@ -6,7 +6,6 @@ import { promisify } from 'node:util'
 import { createShellrcError } from './errors.ts'
 import type { Shell } from './shells.ts'
 
-// oxlint-disable-next-line typescript/strict-void-return -- Node provides the callback overload that promisify expects.
 const execFileAsync = promisify(execFile)
 
 export async function resolveProfile(shell: Shell): Promise<string> {

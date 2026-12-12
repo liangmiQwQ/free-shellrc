@@ -36,16 +36,16 @@
   },
   "devDependencies": {
     "@liangmi/vp-config": "1.1.1",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "bumpp": "^12.3.0",
     "typescript": "^7.0.2",
-    "vite-plus": "1.8.0"
+    "vite-plus": "1.10.0"
   },
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
-      "version": "11.29.0",
+      "version": "11.29.1",
       "onFail": "download"
     }
   }

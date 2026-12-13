@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 
-import { installCleanupScript } from './cleanup.ts'
+import { cleanupScriptPath, installCleanupScript } from './cleanup.ts'
 import { decodeProfile, encodeProfile } from './encoding.ts'
 import { readProfile, writeProfile } from './file.ts'
 import { requireShellrcContext } from './guard.ts'
@@ -36,12 +36,10 @@ export async function installShellrc(
     assertCommandDoesNotContainMarkers(command, markers)
     const lineEnding = detectLineEnding(decoded.text)
     const firstInstall = !decoded.text.split(/\r\n|\n|\r/).includes(markers.start)
-    const cleanupPath = await installCleanupScript(context.packageName, shellType, profilePath)
+    const cleanupPath = cleanupScriptPath(context.packageName, shellType, profilePath)
     const block = createManagedBlock(
       shellType,
       command,
-      context.entryPath,
-      context.packagePath,
       context.launcherPath,
       profilePath,
       context.restartPath,
@@ -54,6 +52,7 @@ export async function installShellrc(
       profile.mode === undefined && shellType === 'powershell' ? 'utf8-bom' : decoded.encoding
     const bytes = encodeProfile(updated, encoding)
 
+    await installCleanupScript(cleanupPath, context.entryPath, context.packagePath)
     if (bytes.equals(profile.bytes)) {
       continue
     }

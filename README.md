@@ -6,12 +6,12 @@ Safely install product-owned shell integration in the current user's Bash, Zsh, 
 
 ## Why free-shellrc
 
-- **Self-cleaning after uninstall.** Each managed block checks whether its owning package files and executable launcher still exist. If the package has been removed, the block skips the product command and removes itself from that profile. The cleanup helper then removes itself too.
+- **Self-cleaning after uninstall.** When the installed launcher disappears, the local helper removes the managed block, its saved paths and itself.
 - **Enforced first restart.** A first-time installation creates a restart marker. `shellrcGuard` returns `SHELL_RESTART_REQUIRED` on later application invocations until a new shell loads the managed block. Explicitly reloading the profile also satisfies this requirement.
 - **User-owned content stays user-owned.** Installation changes only the marked region and preserves content outside it byte for byte, along with the existing encoding, line endings, permissions, and symbolic link.
 - **Safe to repeat and update.** Reinstalling identical commands does not rewrite the profile. Changed commands replace the existing block in place, and malformed or concurrently changed profiles are not overwritten.
 
-The self-cleaning path requires `node` to remain available on `PATH`. Cleanup failures are ignored during shell startup so they cannot prevent the rest of the user's profile from loading.
+Repair and cleanup require `node` to remain available on `PATH`. Cleanup failures are ignored during shell startup so they cannot prevent the rest of the user's profile from loading.
 
 ## Install
 
@@ -88,7 +88,15 @@ WSL is a separate Linux environment: install the integration from inside each WS
 - Return valid shell-specific code without generated marker lines. The library does not translate or validate commands.
 - Tell users to restart their shell or reload the profile after a changed installation. `free-shellrc` cannot modify the state of an already-running parent shell.
 
-If the guarded entry, package manifest, or stored launcher disappears, the local cleanup helper removes the stale block while preserving the rest of the profile. The launcher is checked as a filesystem entry without executing it or searching `PATH` again.
+## Upgrades and uninstall
+
+The block checks the saved launcher path and reads two paths from a data file next to the cleanup helper. Ordinary loads after the first use shell builtins. Any command you supply still runs as written.
+
+When an upgrade removes the old entry or manifest but keeps the launcher, the helper runs that exact launcher with `FREE_SHELLRC_PROBE=1` and no arguments. A matching reply lets it update the paths and run the integration immediately. The profile stays unchanged. To upgrade an existing integration, handle `SHELLRC_PROBE` as shown above and run `installShellrc` again to replace the old block.
+
+A timeout (one second), invalid reply or unreadable package leaves the block in place and skips initialization. The helper waits at least a minute before probing again. You can rerun installation to reset the delay. Package paths must be real files visible to the shell. Virtual files inside a zip archive and temporary launchers are unsupported.
+
+If the launcher itself moves, rerun installation from its new location. A missing launcher triggers cleanup even if another executable has the same name. The block never searches `PATH` for a replacement. Only use a launcher you trust to run during shell startup.
 
 ## Diagnostics and errors
 

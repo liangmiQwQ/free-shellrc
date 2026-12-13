@@ -5,8 +5,6 @@ export type Shell = 'bash' | 'zsh' | 'fish' | 'powershell' | 'pwsh'
 export function createManagedBlock(
   shell: Shell,
   command: string,
-  entryPath: string,
-  packagePath: string,
   launcherPath: string,
   profilePath: string,
   restartPath: string,
@@ -14,117 +12,98 @@ export function createManagedBlock(
   markers: Markers,
   lineEnding: string
 ): string {
-  const normalizedCommand = command.replaceAll(/\r\n|\n|\r/g, lineEnding)
+  const powerShell = shell === 'powershell' || shell === 'pwsh'
+  const quote = powerShell ? quotePowerShell : shell === 'fish' ? quoteFish : quotePosix
+  const args = [cleanupPath, profilePath, markers.packageName, launcherPath, restartPath].map(quote)
+  const block = {
+    command: command.replaceAll(/\r\n|\n|\r/g, lineEnding),
+    helper: args.join(' '),
+    launcher: quote(launcherPath),
+    paths: quote(`${cleanupPath}.paths`),
+    restart: quote(restartPath)
+  }
+  const lines = powerShell
+    ? createPowerShellLines(block)
+    : shell === 'fish'
+      ? createFishLines(block)
+      : createPosixLines(block)
   const warning = `# Please do not edit the comments \`${markers.start}\`, \`${markers.end}\` and the script between them, which probably makes ${markers.packageName}'s feature broken.`
-  const lines =
-    shell === 'fish'
-      ? createFishLines(
-          normalizedCommand,
-          entryPath,
-          packagePath,
-          launcherPath,
-          profilePath,
-          restartPath,
-          cleanupPath,
-          markers
-        )
-      : shell === 'powershell' || shell === 'pwsh'
-        ? createPowerShellLines(
-            normalizedCommand,
-            entryPath,
-            packagePath,
-            launcherPath,
-            profilePath,
-            restartPath,
-            cleanupPath,
-            markers
-          )
-        : createPosixLines(
-            normalizedCommand,
-            entryPath,
-            packagePath,
-            launcherPath,
-            profilePath,
-            restartPath,
-            cleanupPath,
-            markers
-          )
-
   return [markers.start, warning, ...lines, markers.end, ''].join(lineEnding)
 }
 
-function createPosixLines(
-  command: string,
-  entryPath: string,
-  packagePath: string,
-  launcherPath: string,
-  profilePath: string,
-  restartPath: string,
-  cleanupPath: string,
-  markers: Markers
-): string[] {
+interface Block {
+  command: string
+  helper: string
+  launcher: string
+  paths: string
+  restart: string
+}
+
+function createPosixLines({ command, helper, launcher, paths, restart }: Block): string[] {
   return [
-    `if [ -f ${quotePosix(entryPath)} ] && [ -f ${quotePosix(packagePath)} ] && { [ -f ${quotePosix(launcherPath)} ] || [ -L ${quotePosix(launcherPath)} ]; }; then`,
-    `  if [ -f ${quotePosix(restartPath)} ]; then command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1 || true; fi`,
+    '__free_shellrc_available() {',
+    '  local entry manifest',
+    `  { [ -f ${launcher} ] || [ -L ${launcher} ]; } || return 1`,
+    `  [ -f ${paths} ] && {`,
+    '    IFS= read -r entry && IFS= read -r manifest &&',
+    '      [ -f "$entry" ] && [ -f "$manifest" ]',
+    `  } 2>/dev/null < ${paths}`,
+    '}',
+    `if __free_shellrc_available || command node ${helper} >/dev/null 2>&1; then`,
+    `  if [ -f ${restart} ]; then command rm -f -- ${restart} >/dev/null 2>&1 || true; fi`,
     command,
-    'else',
-    `  command node ${quotePosix(cleanupPath)} ${quotePosix(profilePath)} ${quotePosix(markers.start)} ${quotePosix(markers.end)} >/dev/null 2>&1 && command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1 || true`,
-    'fi'
+    'fi',
+    'unset -f __free_shellrc_available'
   ]
 }
 
-function createFishLines(
-  command: string,
-  entryPath: string,
-  packagePath: string,
-  launcherPath: string,
-  profilePath: string,
-  restartPath: string,
-  cleanupPath: string,
-  markers: Markers
-): string[] {
+function createFishLines({ command, helper, launcher, paths, restart }: Block): string[] {
   return [
-    `if test -f ${quotePosix(entryPath)}; and test -f ${quotePosix(packagePath)}; and begin; test -f ${quotePosix(launcherPath)}; or test -L ${quotePosix(launcherPath)}; end`,
-    `  test -f ${quotePosix(restartPath)}; and command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1; or true`,
+    'if begin',
+    `  begin; test -f ${launcher}; or test -L ${launcher}; end`,
+    `  and test -f ${paths}`,
+    '  and begin',
+    '    read -l entry; and read -l manifest',
+    '    and test -f "$entry"; and test -f "$manifest"',
+    `  end 2>/dev/null < ${paths}`,
+    `end; or command node ${helper} >/dev/null 2>&1`,
+    `  test -f ${restart}; and command rm -f -- ${restart} >/dev/null 2>&1; or true`,
     command,
-    'else',
-    `  command node ${quotePosix(cleanupPath)} ${quotePosix(profilePath)} ${quotePosix(markers.start)} ${quotePosix(markers.end)} >/dev/null 2>&1; and command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1; or true`,
     'end'
   ]
 }
 
-function createPowerShellLines(
-  command: string,
-  entryPath: string,
-  packagePath: string,
-  launcherPath: string,
-  profilePath: string,
-  restartPath: string,
-  cleanupPath: string,
-  markers: Markers
-): string[] {
+function createPowerShellLines({ command, helper, launcher, paths, restart }: Block): string[] {
   return [
-    `if ((Test-Path -LiteralPath ${quotePowerShell(entryPath)} -PathType Leaf) -and (Test-Path -LiteralPath ${quotePowerShell(packagePath)} -PathType Leaf) -and (& {`,
-    `  $launcher = Get-Item -LiteralPath ${quotePowerShell(launcherPath)} -Force -ErrorAction SilentlyContinue`,
-    '  if ($null -eq $launcher) { return $false }',
-    `  $unixMode = $launcher.PSObject.Properties['UnixMode']`,
-    `  (($launcher -is [System.IO.FileInfo]) -and ((-not $unixMode) -or ($launcher.UnixMode -like '-*'))) -or ($launcher.LinkType -eq 'SymbolicLink')`,
-    '})) {',
-    `  if ([IO.File]::Exists(${quotePowerShell(restartPath)})) {`,
-    `    Remove-Item -LiteralPath ${quotePowerShell(restartPath)} -Force -ErrorAction Ignore`,
+    'if (& {',
+    '  try {',
+    `    $launcher = Get-Item -LiteralPath ${launcher} -Force -ErrorAction Stop`,
+    `    $unixMode = $launcher.PSObject.Properties['UnixMode']`,
+    `    $file = ($launcher -is [IO.FileInfo]) -and ((-not $unixMode) -or ($launcher.UnixMode -like '-*'))`,
+    `    if ($file -or $launcher.LinkType -eq 'SymbolicLink') {`,
+    `      $paths = [IO.File]::ReadAllLines(${paths})`,
+    '      if ($paths.Length -eq 2 -and [IO.File]::Exists($paths[0]) -and [IO.File]::Exists($paths[1])) { return $true }',
+    '    }',
+    '  } catch {}',
+    '  try {',
+    `    & node ${helper} *> $null`,
+    '    return $LASTEXITCODE -eq 0',
+    '  } catch { return $false }',
+    '}) {',
+    `  if ([IO.File]::Exists(${restart})) {`,
+    `    Remove-Item -LiteralPath ${restart} -Force -ErrorAction Ignore`,
     '  }',
     command,
-    '} else {',
-    '  try {',
-    `    & node ${quotePowerShell(cleanupPath)} ${quotePowerShell(profilePath)} ${quotePowerShell(markers.start)} ${quotePowerShell(markers.end)} *> $null`,
-    `    if ($LASTEXITCODE -eq 0) { Remove-Item -LiteralPath ${quotePowerShell(restartPath)} -Force -ErrorAction SilentlyContinue }`,
-    '  } catch {}',
     '}'
   ]
 }
 
 function quotePosix(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`
+}
+
+function quoteFish(value: string): string {
+  return `'${value.replaceAll('\\', String.raw`\\`).replaceAll("'", String.raw`\'`)}'`
 }
 
 function quotePowerShell(value: string): string {

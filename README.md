@@ -28,6 +28,10 @@ import { installShellrc, shellrcGuard } from 'free-shellrc'
 
 async function main() {
   const diagnostic = shellrcGuard(import.meta.url, 'acme')
+  if (diagnostic?.code === 'SHELLRC_PROBE') {
+    console.log(diagnostic.message)
+    return
+  }
   if (diagnostic) {
     console.error(diagnostic.message)
     process.exitCode = 1
@@ -88,14 +92,15 @@ If the guarded entry, package manifest, or stored launcher disappears, the local
 
 ## Diagnostics and errors
 
-`shellrcGuard` returns a plain diagnostic when an expected guard condition should stop startup and `undefined` when it may continue. Diagnostics are data, not `Error` objects:
+`shellrcGuard` returns a plain diagnostic when normal startup should stop and `undefined` when it may continue. Handle `SHELLRC_PROBE` before reporting errors. When the helper sets `FREE_SHELLRC_PROBE=1`, print the reply unchanged to stdout and return successfully. Keep expensive application imports after the guard so a probe can finish quickly.
 
-| Code                     | Meaning                                                                                  |
-| ------------------------ | ---------------------------------------------------------------------------------------- |
-| `EXECUTABLE_NOT_FOUND`   | The user-facing executable has no filesystem launcher on `PATH`.                         |
-| `PACKAGE_NOT_FOUND`      | The guarded entry has no ancestor `package.json` with a package name.                    |
-| `SHELL_RESTART_REQUIRED` | The first installation has not yet been loaded by a restarted shell or reloaded profile. |
-| `UNSUPPORTED_SHELL`      | The current terminal is using a shell that the library does not support.                 |
+| Code                     | Meaning                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `EXECUTABLE_NOT_FOUND`   | The user-facing executable has no filesystem launcher on `PATH`.                                 |
+| `PACKAGE_NOT_FOUND`      | The guarded entry has no ancestor `package.json` with a package name.                            |
+| `SHELLRC_PROBE`          | A request for the current package identity and paths. Print the message and return successfully. |
+| `SHELL_RESTART_REQUIRED` | The first installation has not yet been loaded by a restarted shell or reloaded profile.         |
+| `UNSUPPORTED_SHELL`      | The current terminal is using a shell that the library does not support.                         |
 
 Unexpected input, package manifest, and filesystem failures still throw. Installation errors reject the `installShellrc` promise because they represent a failed profile operation.
 

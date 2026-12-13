@@ -14,6 +14,7 @@ import type { Shell } from './shells.ts'
 export type ShellrcGuardDiagnosticCode =
   | 'EXECUTABLE_NOT_FOUND'
   | 'PACKAGE_NOT_FOUND'
+  | 'SHELLRC_PROBE'
   | 'SHELL_RESTART_REQUIRED'
   | 'UNSUPPORTED_SHELL'
 
@@ -43,6 +44,17 @@ export function shellrcGuard(
   const packageMetadata = findPackageMetadata(entryPath)
   if ('code' in packageMetadata) {
     return packageMetadata
+  }
+  if (process.env.FREE_SHELLRC_PROBE === '1') {
+    return {
+      code: 'SHELLRC_PROBE',
+      message: JSON.stringify({
+        version: 1,
+        packageName: packageMetadata.name,
+        entryPath,
+        packagePath: packageMetadata.path
+      })
+    }
   }
   const launcherPath = resolveLauncherPath(executable)
   if (!launcherPath) {

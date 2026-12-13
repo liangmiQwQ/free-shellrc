@@ -65,7 +65,7 @@ function createPosixLines(
 ): string[] {
   return [
     `if [ -f ${quotePosix(entryPath)} ] && [ -f ${quotePosix(packagePath)} ] && { [ -f ${quotePosix(launcherPath)} ] || [ -L ${quotePosix(launcherPath)} ]; }; then`,
-    `  command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1 || true`,
+    `  if [ -f ${quotePosix(restartPath)} ]; then command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1 || true; fi`,
     command,
     'else',
     `  command node ${quotePosix(cleanupPath)} ${quotePosix(profilePath)} ${quotePosix(markers.start)} ${quotePosix(markers.end)} >/dev/null 2>&1 && command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1 || true`,
@@ -85,7 +85,7 @@ function createFishLines(
 ): string[] {
   return [
     `if test -f ${quotePosix(entryPath)}; and test -f ${quotePosix(packagePath)}; and begin; test -f ${quotePosix(launcherPath)}; or test -L ${quotePosix(launcherPath)}; end`,
-    `  command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1; or true`,
+    `  test -f ${quotePosix(restartPath)}; and command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1; or true`,
     command,
     'else',
     `  command node ${quotePosix(cleanupPath)} ${quotePosix(profilePath)} ${quotePosix(markers.start)} ${quotePosix(markers.end)} >/dev/null 2>&1; and command rm -f -- ${quotePosix(restartPath)} >/dev/null 2>&1; or true`,
@@ -110,7 +110,9 @@ function createPowerShellLines(
     `  $unixMode = $launcher.PSObject.Properties['UnixMode']`,
     `  (($launcher -is [System.IO.FileInfo]) -and ((-not $unixMode) -or ($launcher.UnixMode -like '-*'))) -or ($launcher.LinkType -eq 'SymbolicLink')`,
     '})) {',
-    `  Remove-Item -LiteralPath ${quotePowerShell(restartPath)} -Force -ErrorAction SilentlyContinue`,
+    `  if ([IO.File]::Exists(${quotePowerShell(restartPath)})) {`,
+    `    Remove-Item -LiteralPath ${quotePowerShell(restartPath)} -Force -ErrorAction Ignore`,
+    '  }',
     command,
     '} else {',
     '  try {',

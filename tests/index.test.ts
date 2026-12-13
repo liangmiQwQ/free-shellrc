@@ -138,6 +138,26 @@ it.skipIf(platform() === 'win32')(
 )
 
 it.skipIf(platform() === 'win32')(
+  'loads an unchanged block without calling rm, node or the launcher',
+  async () => {
+    const home = await createHome()
+    const profile = join(home, '.bashrc')
+    await installShellrc(() => 'printf loaded', ['bash'])
+    const load = () =>
+      execFileSync('bash', ['--noprofile', '--norc', '-c', `source ${quotePosix(profile)}`], {
+        encoding: 'utf8'
+      })
+    expect(load()).toBe('loaded')
+    for (const name of ['rm', 'node', 'demo']) {
+      const path = launcherPath(home, name)
+      await writeFile(path, '#!/bin/sh\necho "$0" >> "$HOME/calls"\n', { mode: 0o755 })
+    }
+    expect(load()).toBe('loaded')
+    await expect(readFile(join(home, 'calls'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+)
+
+it.skipIf(platform() === 'win32')(
   'clears the pending restart when the first profile load removes an uninstalled block',
   async () => {
     const home = await createHome()

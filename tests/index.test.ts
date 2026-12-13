@@ -13,6 +13,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile
 } from 'node:fs/promises'
 import { EOL, platform, tmpdir } from 'node:os'
@@ -20,7 +21,9 @@ import { delimiter, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { afterEach, expect, it } from 'vite-plus/test'
+import { whichCommandSync } from 'which-command'
 
+import { cleanupScriptPath, installCleanupScript } from '../src/cleanup.ts'
 import { installShellrc, shellrcGuard } from '../src/index.ts'
 import { createManagedBlock } from '../src/shells.ts'
 import { createMarkers } from '../src/transform.ts'
@@ -34,6 +37,9 @@ const originalEnvironment = {
   PATH: process.env.PATH,
   PATHEXT: process.env.PATHEXT,
   SHELL: process.env.SHELL,
+  TEMP: process.env.TEMP,
+  TMPDIR: process.env.TMPDIR,
+  TMP: process.env.TMP,
   XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
   XDG_STATE_HOME: process.env.XDG_STATE_HOME,
   ZDOTDIR: process.env.ZDOTDIR
@@ -75,8 +81,6 @@ it.each(['bash', 'zsh', 'fish', 'powershell', 'pwsh'] as const)(
     const block = createManagedBlock(
       shell,
       'demo init',
-      "/tmp/demo's/entry.mjs",
-      "/tmp/demo's/package.json",
       "/tmp/demo's/bin/demo",
       "/tmp/demo's/profile",
       '/tmp/demo.restart',
@@ -86,38 +90,19 @@ it.each(['bash', 'zsh', 'fish', 'powershell', 'pwsh'] as const)(
     )
 
     expect(block).not.toContain('function cleanup()')
-    expect(Buffer.byteLength(block)).toBeLessThan(1100)
-
-    const powerShell = shell === 'powershell' || shell === 'pwsh'
-    const quotedProfile = powerShell ? "'/tmp/demo''s/profile'" : `'/tmp/demo'"'"'s/profile'`
-    const quotedCleanup = powerShell
-      ? "'/tmp/demo''s/cleanup.cjs'"
-      : `'/tmp/demo'"'"'s/cleanup.cjs'`
-    const quotedLauncher = powerShell ? "'/tmp/demo''s/bin/demo'" : `'/tmp/demo'"'"'s/bin/demo'`
-    const quotedRestart = "'/tmp/demo.restart'"
-    const cleanupCommand = powerShell ? '    & node' : '  command node'
-    const failureGuard = powerShell ? ' *> $null' : ' >/dev/null 2>&1'
-
-    expect(block).toContain(
-      `${cleanupCommand} ${quotedCleanup} ${quotedProfile} '${markers.start}' '${markers.end}'${failureGuard}`
-    )
-    expect(block.slice(block.indexOf(`${cleanupCommand} ${quotedCleanup}`))).toContain(
-      powerShell
-        ? `if ($LASTEXITCODE -eq 0) { Remove-Item -LiteralPath ${quotedRestart}`
+    expect(Buffer.byteLength(block)).toBeLessThan(1300)
+    const quote =
+      shell === 'powershell' || shell === 'pwsh'
+        ? "''"
         : shell === 'fish'
-          ? `; and command rm -f -- ${quotedRestart} >/dev/null 2>&1; or true`
-          : ` && command rm -f -- ${quotedRestart} >/dev/null 2>&1 || true`
-    )
+          ? String.raw`\'`
+          : `'"'"'`
+    const root = `/tmp/demo${quote}s`
     expect(block).toContain(
-      powerShell
-        ? `$launcher = Get-Item -LiteralPath ${quotedLauncher} -Force -ErrorAction SilentlyContinue
-  if ($null -eq $launcher) { return $false }
-  $unixMode = $launcher.PSObject.Properties['UnixMode']
-  (($launcher -is [System.IO.FileInfo]) -and ((-not $unixMode) -or ($launcher.UnixMode -like '-*'))) -or ($launcher.LinkType -eq 'SymbolicLink')`
-        : shell === 'fish'
-          ? `test -f ${quotedLauncher}; or test -L ${quotedLauncher}`
-          : `[ -f ${quotedLauncher} ] || [ -L ${quotedLauncher} ]`
+      `node '${root}/cleanup.cjs' '${root}/profile' 'demo' '${root}/bin/demo' '/tmp/demo.restart'`
     )
+    expect(block).toContain(`'${root}/cleanup.cjs.paths'`)
+    expect(block).not.toContain('FREE_SHELLRC_PROBE')
   }
 )
 
@@ -507,9 +492,7 @@ it.skipIf(platform() === 'win32')('keeps a profile symlink and target permission
   await expect(readFile(target, 'utf8')).resolves.toContain('demo init')
 })
 
-it
-  .skipIf(platform() === 'win32')
-  .each(['entry', 'package', 'launcher', 'launcher becomes a directory'] as const)(
+it.skipIf(platform() === 'win32').each(['launcher', 'launcher becomes a directory'] as const)(
   'runs while installed and self-removes when the %s',
   async unavailablePath => {
     const home = await createHome()
@@ -527,9 +510,7 @@ it
     await expect(readFile(output, 'utf8')).resolves.toBe('loaded')
 
     await rm(output)
-    const missingPath = unavailablePath.startsWith('launcher')
-      ? launcherPath(home, 'demo')
-      : join(home, 'package', unavailablePath === 'entry' ? 'entry.mjs' : 'package.json')
+    const missingPath = launcherPath(home, 'demo')
     await rm(missingPath)
     if (unavailablePath === 'launcher becomes a directory') {
       await mkdir(missingPath)
@@ -544,6 +525,135 @@ it
   }
 )
 
+// #15: an upgrade can keep the same launcher and prune the entire old package.
+for (const shell of ['bash', 'zsh', 'fish', 'powershell', 'pwsh'] as const) {
+  const powerShell = shell === 'powershell' || shell === 'pwsh'
+  const supported = (platform() !== 'win32' || powerShell) && whichCommandSync(shell)
+  it.skipIf(!supported)(
+    `repairs a pruned upgrade once and still cleans up on uninstall in ${shell}`,
+    async () => {
+      const home = await createHome()
+      const launcher = launcherPath(home, 'demo')
+      const profile = join(home, powerShell ? 'test.ps1' : '.bashrc')
+      const helper = cleanupScriptPath('demo', shell, profile)
+      const command = powerShell ? "Write-Output 'loaded'" : 'printf loaded'
+      if (shell === 'bash') {
+        await installShellrc(() => command, [shell])
+      } else {
+        // Supply temporary paths even for hosts whose actual profile is outside HOME.
+        await installCleanupScript(
+          helper,
+          join(home, 'package', 'entry.mjs'),
+          join(home, 'package', 'package.json')
+        )
+        await writeFile(
+          profile,
+          createManagedBlock(
+            shell,
+            command,
+            launcher,
+            profile,
+            temporaryRestartPaths[0],
+            helper,
+            createMarkers('demo'),
+            EOL
+          )
+        )
+      }
+      const args = powerShell
+        ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', profile]
+        : shell === 'fish'
+          ? ['-N', profile]
+          : shell === 'zsh'
+            ? ['-df', profile]
+            : ['--noprofile', '--norc', profile]
+      const load = () => execFileSync(shell, args, { encoding: 'utf8', timeout: 5000 }).trim()
+      const installed = await readFile(profile)
+      expect(load()).toBe('loaded')
+
+      const version = join(home, "demo's v2")
+      await mkdir(version)
+      const entry = join(version, 'cli.mjs')
+      const calls = join(home, 'probes')
+      await writeFile(join(version, 'package.json'), '{"name":"demo"}')
+      const guard = new URL('../src/guard.ts', import.meta.url).href
+      await writeFile(
+        entry,
+        `import { appendFileSync } from 'node:fs'
+import { shellrcGuard } from ${JSON.stringify(guard)}
+appendFileSync(${JSON.stringify(calls)}, 'called')
+const reply = shellrcGuard(import.meta.url, 'demo')
+if (reply?.code !== 'SHELLRC_PROBE') throw Error('Unexpected launch')
+console.log(reply.message)
+`
+      )
+      await writeFile(
+        launcher,
+        platform() === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${entry}"\r\n`
+          : `#!/bin/sh\nexec ${quotePosix(process.execPath)} ${quotePosix(entry)}\n`
+      )
+      await rm(join(home, 'package'), { recursive: true })
+      // Another installation now comes first on PATH. Only the original should be probed.
+      await createLauncher(join(home, 'shadow'), 'demo')
+      expect(load()).toBe('loaded')
+      expect(load()).toBe('loaded')
+      await expect(readFile(calls, 'utf8')).resolves.toBe('called')
+      await expect(readFile(profile)).resolves.toStrictEqual(installed)
+
+      await rm(launcher)
+      expect(load()).toBe('')
+      await expect(readFile(profile, 'utf8')).resolves.toBe('')
+      await expect(stat(helper)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(stat(`${helper}.paths`)).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+    20_000
+  )
+}
+
+it
+  .skipIf(platform() === 'win32')
+  .each(['entry', 'package', 'wrong package', 'timeout', 'invalid JSON', 'nonzero exit'] as const)(
+  'skips uncertain initialization and retries after the cooldown (%s)',
+  async reason => {
+    const home = await createHome()
+    const profile = join(home, '.bashrc')
+    const launcher = launcherPath(home, 'demo')
+    const entryPath = join(home, 'package', 'entry.mjs')
+    const packagePath = join(home, 'package', 'package.json')
+    await installShellrc(() => 'printf loaded', ['bash'])
+    await appendFile(profile, 'printf after\n')
+    const installed = await readFile(profile)
+    const helper = cleanupScriptPath('demo', 'bash', profile)
+    if (reason === 'wrong package') {
+      await writeFile(packagePath, '{"name":"other"}')
+    }
+    const missing =
+      reason === 'package' ? packagePath : reason === 'entry' ? entryPath : `${helper}.paths`
+    await rm(missing)
+    const reply = JSON.stringify({ version: 1, packageName: 'demo', entryPath, packagePath })
+    const run =
+      reason === 'timeout'
+        ? 'exec sleep 10'
+        : reason === 'invalid JSON'
+          ? 'printf broken'
+          : `printf '%s' ${quotePosix(reply)}\nexit ${reason === 'nonzero exit' ? 1 : 0}`
+    await writeFile(launcher, `#!/bin/sh\nprintf called >> "$HOME/calls"\n${run}\n`)
+    const load = () =>
+      execFileSync('bash', ['--noprofile', '--norc', profile], { encoding: 'utf8', timeout: 4000 })
+    expect(load()).toBe('after')
+    expect(load()).toBe('after')
+    await expect(readFile(join(home, 'calls'), 'utf8')).resolves.toBe('called')
+    await expect(readFile(profile)).resolves.toStrictEqual(installed)
+    expect(prepareGuard(home)).toBeUndefined()
+    await writeFile(launcher, `#!/bin/sh\nprintf '%s' ${quotePosix(reply)}\n`)
+    await rm(`${helper}.paths`, { force: true })
+    await utimes(`${helper}.retry`, 0, 0)
+    expect(load()).toBe('loadedafter')
+    await expect(stat(`${helper}.retry`)).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+)
+
 it('restores a missing cleanup helper without changing the profile', async () => {
   const home = await createHome()
 
@@ -551,12 +661,14 @@ it('restores a missing cleanup helper without changing the profile', async () =>
   const [cleanupDirectoryName] = await readdir(stateRootForTest(home))
   expect(cleanupDirectoryName).not.toMatch(/demo|free-shellrc/)
   const cleanupDirectory = join(stateRootForTest(home), cleanupDirectoryName)
-  const [cleanupFile] = await readdir(cleanupDirectory)
-  const cleanupPath = join(cleanupDirectory, cleanupFile)
-  await rm(cleanupPath)
+  const cleanupPath = cleanupScriptPath('demo', 'bash', join(home, '.bashrc'))
+  await rm(cleanupDirectory, { recursive: true })
 
   await expect(installShellrc(() => 'demo init', ['bash'])).resolves.toBeFalsy()
   await expect(readFile(cleanupPath, 'utf8')).resolves.toContain('function cleanup()')
+  await expect(readFile(`${cleanupPath}.paths`, 'utf8')).resolves.toContain(
+    join(home, 'package', 'entry.mjs')
+  )
 })
 
 it.skipIf(platform() === 'win32')('queries pwsh for its profile path', async () => {
@@ -584,6 +696,9 @@ it.skipIf(platform() === 'win32')('reports Windows PowerShell as unavailable', a
 async function createHome(): Promise<string> {
   const home = await createTemporaryDirectory()
   process.env.HOME = home
+  process.env.TMPDIR = home
+  process.env.TMP = home
+  process.env.TEMP = home
   process.env.LOCALAPPDATA = join(home, 'state')
   process.env.SHELL = '/bin/bash'
   process.env.XDG_STATE_HOME = join(home, 'state')

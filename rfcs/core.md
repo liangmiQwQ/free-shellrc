@@ -44,6 +44,7 @@ export interface ShellrcGuardDiagnostic {
   code:
     | 'EXECUTABLE_NOT_FOUND'
     | 'PACKAGE_NOT_FOUND'
+    | 'SHELLRC_PROBE'
     | 'SHELL_RESTART_REQUIRED'
     | 'UNSUPPORTED_SHELL'
   message: string
@@ -72,7 +73,7 @@ The package name discovered by `shellrcGuard` identifies the owning product. The
 
 The promise resolves to `true` when at least one profile changes and `false` when every profile already contains the requested block. Installing the same commands twice therefore returns `false` and does not write any file.
 
-`shellrcGuard` returns a plain diagnostic when an expected guard condition should stop the application and `undefined` when it may continue. Diagnostics are control-flow data, not `Error` objects. Unexpected input, package manifest, and filesystem failures still throw. Installation failures reject the promise. Expected installation conflicts use stable error codes so callers can distinguish invalid markers, unsupported encodings, unavailable shells, and concurrent changes. The implementation should use normal `Error` objects with typed properties rather than an exported error class hierarchy.
+`shellrcGuard` returns a plain diagnostic when an expected guard condition should stop normal application startup and `undefined` when it may continue. Diagnostics are control-flow data, not `Error` objects. Unexpected input, package manifest, and filesystem failures still throw. Installation failures reject the promise. Expected installation conflicts use stable error codes so callers can distinguish invalid markers, unsupported encodings, unavailable shells, and concurrent changes. The implementation should use normal `Error` objects with typed properties rather than an exported error class hierarchy.
 
 ## Profile resolution
 
@@ -109,19 +110,29 @@ An installed block contains the opening marker, a warning not to edit the manage
 
 The first time a product block is added, installation creates a package-specific file in the operating system's temporary directory. A supported shell removes that file when it loads the new block and confirms the product is available. Until then, `shellrcGuard` reports `SHELL_RESTART_REQUIRED`. This makes the required restart enforceable instead of relying only on caller messaging. Updating or repairing an existing block does not recreate the restart marker.
 
-When a shell loads the block, it checks that the guarded entry and package manifest are files and that the stored launcher path still exists as a filesystem directory entry. A launcher can be a regular file or symbolic link. The check must inspect the launcher itself instead of following it to a package-store target.
+### Availability and repair
 
-The entry, manifest, and launcher form one condition. All three must exist before the block removes the restart marker and executes the caller-provided command. If any check fails, the package is considered uninstalled: the block skips the command and removes its complete managed region from that profile. This additional launcher check is required because package managers such as pnpm can retain entry and manifest files in a [global virtual store](https://pnpm.io/global-virtual-store) after removing the project-owned launcher.
+The launcher identifies this installation. The entry and manifest are hints about its current version. Package managers can replace both during an upgrade, or retain both in a shared store after an uninstall. The shell checks the exact saved launcher without resolving it through symlinks or searching `PATH`. A regular file or symbolic link counts as an installed launcher.
 
-The block never executes the launcher for availability checking and never searches `PATH` again. Runtime failures such as a missing or damaged Node.js installation therefore do not remove the block. Functions, aliases, and other command shadows created by the caller-provided command cannot change the stored launcher check, including when a profile is loaded repeatedly in the same shell.
+Installation stores the absolute entry and manifest paths as two UTF-8 lines beside the profile's cleanup helper. The shell reads them as data, never as shell code. Reinstalling can repair the path file without rewriting the profile. The block keeps the lexical launcher path, so changing the launcher still requires installing the integration again.
 
-A filesystem wrapper found first in `PATH` is itself the launcher. If that wrapper remains after the product behind it is removed, the library cannot prove uninstallation and leaves the managed block in place.
+On each profile load:
 
-The availability check and cleanup routine are library-generated implementation details for Bash, Zsh, Fish, Windows PowerShell, and PowerShell 7. They must not rewrite or reinterpret the caller-provided command. Repeated installation with the same command and resolved launcher remains idempotent; a changed launcher replaces the managed block in place.
+1. **Available.** When the launcher exists and both paths refer to files, run the caller command. Use shell builtins for the checks. Only remove the restart marker if it exists. A normal load after the first needs no extra processes from the library.
+2. **Uninstalled.** If the launcher appears absent, the helper checks the same directory entry again. Only a missing launcher or an entry of the wrong type allows cleanup, even if the old package files remain. Never run another executable found by name.
+3. **Uncertain.** If the launcher exists but the paths are stale, missing or unreadable, the helper may probe that exact launcher. On a valid reply, atomically replace the path file and run the command on this load. A failed or inconclusive probe skips initialization and preserves the block. A failed probe is retried at most once per minute per profile. Reinstalling resets this delay.
+
+A probe runs with no arguments, closed input and `FREE_SHELLRC_PROBE=1` set only for the child. Bound its output and allow one second for a reply. The guard discovers the package before handling this request, bypassing launcher resolution, shell detection and restart checks. It returns a `SHELLRC_PROBE` diagnostic whose message is a JSON reply. The application prints that message to stdout and returns successfully before its normal work.
+
+The helper requires a successful exit, protocol version 1, the expected package name, and absolute single-line paths to an existing entry and its nearest named `package.json`. Check the name on disk too. Never evaluate the reply. An exit code alone is insufficient. Missing Node, timeouts, malformed replies, a different package or paths visible only inside a virtual filesystem do not establish an uninstall. The check is for compatibility with a cooperating CLI. It does not authenticate a replacement binary.
+
+If a probe fails before the first successful initialization, release the restart requirement once the helper records the failure so the user can run the application to repair the installation. Failed cleanup still leaves a pending restart intact.
+
+### Cleanup
 
 The cleanup program is maintained as a standalone JavaScript source file and imported as raw text during the library build. Installation writes a copy outside the package to an opaque package-specific directory in the operating system's persistent per-user state directory. The directory name does not expose either the downstream package name or `free-shellrc`, and each shell profile receives its own helper identified by the shell and profile path. The managed block invokes that copy so cleanup continues after the package is removed without embedding the program in the profile.
 
-After a helper successfully removes its managed block, it removes itself and then removes its directory when no other profile helpers remain. A missing helper must not prevent the rest of the profile from loading. Installing or updating a block recreates its helper when needed, including when the profile block itself is unchanged.
+After a helper successfully removes its managed block, it removes its path and retry files, removes itself and then removes its directory when no other profile helpers remain. A missing helper must not prevent the rest of the profile from loading. Installing or updating a block recreates its helper when needed, including when the profile block itself is unchanged.
 
 Installation follows these rules:
 
@@ -188,7 +199,7 @@ Callers are responsible for:
 
 `free-shellrc` does not execute the installed command during installation. The user's shell executes it when loading the managed block and the product is still available.
 
-The application must place `shellrcGuard(import.meta.url, executable)` before other entry logic and stop when it returns a diagnostic so a missing launcher, unsupported shell, or pending restart stops the complete application consistently.
+The application must place `shellrcGuard(import.meta.url, executable)` before other entry logic and return immediately on a diagnostic. Forward a probe reply to stdout with a successful exit. Report other diagnostics as errors.
 
 ## Verification
 
@@ -200,7 +211,7 @@ Pure transformation tests cover:
 - Product-derived and malformed markers.
 - Preservation of all bytes outside the managed region.
 - Every supported encoding and byte-order mark.
-- Launcher-present, launcher-missing with retained package-store files, entry-missing, and manifest-missing branches of each shell-specific managed block.
+- Ordinary loads, one-time repair after an upgrade, uncertain probes, and missing launchers with retained package-store files.
 - Unsupported current shells and the create, reject, and shell-load removal lifecycle of the first-install restart marker.
 
 Filesystem tests use temporary directories and cover missing parents, unchanged writes, permissions, symbolic links, launcher resolution, repeated installation after command shadowing, and concurrent-change detection. Tests must never target a developer's actual shell profile.
@@ -211,4 +222,4 @@ CI runs on Windows, macOS, and Linux. Shell-specific integration tests query rea
 
 The library can ship before either consumer migrates.
 
-Existing applications adopt it by calling `shellrcGuard(import.meta.url, executable)` at the top of their entry, returning with a nonzero exit code for diagnostics, and passing a shell-aware command factory to `installShellrc`. Application-specific wrapper and action protocols stay in their existing repositories.
+Existing applications adopt it by calling `shellrcGuard(import.meta.url, executable)` at the top of their entry, handling probe replies before other diagnostics, and passing a shell-aware command factory to `installShellrc`. Application-specific wrapper and action protocols stay in their existing repositories.

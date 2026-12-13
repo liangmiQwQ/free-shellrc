@@ -28,6 +28,7 @@ import { createMarkers } from '../src/transform.ts'
 const temporaryDirectories: string[] = []
 const temporaryRestartPaths: string[] = []
 const originalEnvironment = {
+  FREE_SHELLRC_PROBE: process.env.FREE_SHELLRC_PROBE,
   HOME: process.env.HOME,
   LOCALAPPDATA: process.env.LOCALAPPDATA,
   PATH: process.env.PATH,
@@ -193,6 +194,25 @@ it.skipIf(platform() === 'win32')(
     await expect(readFile(profile, 'utf8')).resolves.toContain('# >>> _demo_START >>>')
   }
 )
+
+it('answers a probe before checking PATH, the shell or a pending restart', async () => {
+  const home = await createHome()
+  await installShellrc(() => 'demo init', ['bash'])
+  process.env.FREE_SHELLRC_PROBE = '1'
+  process.env.PATH = ''
+  process.env.SHELL = '/bin/nu'
+  const reply = prepareGuard(home)
+  expect(reply?.code).toBe('SHELLRC_PROBE')
+  expect(JSON.parse(reply!.message)).toStrictEqual({
+    version: 1,
+    packageName: 'demo',
+    entryPath: join(home, 'package', 'entry.mjs'),
+    packagePath: join(home, 'package', 'package.json')
+  })
+  await expect(installShellrc(() => 'never')).rejects.toMatchObject({
+    code: 'ERR_SHELLRC_GUARD_REQUIRED'
+  })
+})
 
 it.skipIf(platform() === 'win32')('rejects an unsupported current shell', async () => {
   const home = await createHome()
